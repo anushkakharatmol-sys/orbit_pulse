@@ -1,12 +1,12 @@
 # ORBIT PULSE
-### Satellite Conjunction Risk Intelligence & Decision Support Prototype (SW-5)
+### Satellite Conjunction Risk Intelligence & Decision Support
 
 > [!IMPORTANT]
 > **OPERATIONAL & SCIENTIFIC SAFETY DISCLAIMER**
-> 1. **Advisory Prototype**: ORBIT PULSE is an academic research and decision-support prototype. Qualified satellite operators make all final manoeuvre decisions. Never issue autonomous burn commands.
+> 1. **Advisory Decision Support**: ORBIT PULSE provides satellite conjunction-risk intelligence and engineering decision support. Qualified satellite operators retain final manoeuvre authority. Never issue autonomous burn commands.
 > 2. **Target Distinction**: A final reported Conjunction Data Message (CDM) $P_c$ is an eventual dataset-reported risk estimate, **not** proof that a physical collision occurred.
 > 3. **Uncertainty Distinction**: Model sensitivity to eligible historical inputs reflects algorithmic stability under data perturbations, **not** physical orbit covariance or real-world uncertainty bounds.
-> 4. **Data Provenance**: In the absence of an approved real-time operational CDM feed, this prototype uses a clearly labeled synthetic fixture for UI and pipeline verification. **Never report synthetic predictive performance as real validation.**
+> 4. **Data Provenance**: The Streamlit dashboard's existing replay and evaluation pipeline uses a clearly labeled synthetic fixture for UI and pipeline verification. Separately, the ESA research pipeline is trained on real, anonymized historical ESA CDM data from 2015–2019 and performs offline inference. The ESA model is not a live operational feed and has not yet been integrated into the dashboard. Synthetic fixture metrics must never be presented as real-world validation, and historical-data holdout results must not be presented as operational validation.
 
 ---
 
@@ -170,3 +170,79 @@ Access the console in your browser at `http://localhost:8501`.
 5. **Model Evaluation & Disclaimer (30s)**:
    - Show **Model Performance & Ablations**: Benchmark comparison against the Last-Eligible Pc baseline, the 4 mandatory ablation tiers (A, B, C, D), and the confusion matrix.
    - Conclude with the operational disclaimer: advisory decision support for human operators.
+
+
+@'
+
+---
+
+## 8. ESA Collision Avoidance Challenge Research Pipeline
+
+ORBIT PULSE includes a separate ESA research pipeline alongside its original synthetic demonstration.
+
+### Dataset Attribution
+
+- Dataset: ESA Collision Avoidance Challenge (2015–2019)
+- Source: https://zenodo.org/records/4463683
+- DOI: https://doi.org/10.5281/zenodo.4463683
+- License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+- Authors: Thomas Uriot, Dario Izzo, Jose Martinez-Heras, Francesca Letizia, Jan Siminski, and Klaus Merz.
+
+The original dataset authors must receive attribution when the dataset or derived material is redistributed.
+
+Raw dataset archives and private evaluation labels are excluded from this repository.
+
+### Model Architecture
+
+The ESA model uses two stages:
+
+1. Random Forest classification to identify the dataset's risk reporting floor (-30).
+2. Random Forest regression to estimate final logarithmic risk for events predicted above that floor.
+
+Features are constructed using CDM observations available at least 2 days before TCA.
+
+### Initial Internal Validation
+
+| Metric | Result |
+|---|---:|
+| Classification accuracy | 0.890 |
+| Classification ROC-AUC | 0.962 |
+| Conditional regression MAE | 1.589 |
+| Combined prediction MAE | 2.188 |
+| Combined prediction RMSE | 5.909 |
+
+These are initial internal validation results, not operational performance guarantees or official competition leaderboard results.
+
+### ESA Model Files
+
+- `src/esa_data.py` — ESA dataset loading and validation.
+- `src/esa_features.py` — Leakage-controlled feature extraction.
+- `src/train_esa_model.py` — Two-stage model training.
+- `src/esa_predict.py` — ESA inference.
+- `models/esa/esa_two_stage_model.joblib` — Trained model.
+- `models/esa/esa_model_metadata.json` — Model metadata.
+- `reports/esa/esa_validation_metrics.json` — Validation metrics.
+
+### Public Test Inference
+
+The initial public-test inference successfully generated finite predictions for 2,167 events.
+
+Private evaluation labels were not used for training or inference.
+
+### Integration and Safety Status
+
+The ESA pipeline currently runs separately from the Streamlit dashboard. Dashboard integration is still pending.
+
+The ESA logarithmic risk output is not interchangeable with the synthetic pipeline's collision probability (Pc). A risk-floor prediction does not establish zero collision probability or prove an event is safe.
+
+ORBIT PULSE is an engineering decision-support system for satellite conjunction-risk intelligence. Its outputs remain advisory, and qualified operators retain final operational authority. No autonomous manoeuvre commands are issued.
+
+### Automated Tests
+
+The complete project currently has 37 passing automated tests.
+
+Run the tests with:
+
+```powershell
+python -m pytest -q
+```

@@ -1,7 +1,7 @@
 """
 ORBIT PULSE - Mission-Control Analytics Console
 ================================================
-Satellite Conjunction Risk Intelligence & Decision Support Prototype
+Satellite Conjunction Risk Intelligence & Decision Support
 Follows the ORBIT PULSE Master Blueprint as exact source of truth.
 """
 
@@ -26,6 +26,7 @@ from src.event_builder import build_event_histories
 from src.snapshot_48h import build_all_snapshots, build_48h_snapshot
 from src.feature_engineering import build_dataset_feature_matrix, extract_snapshot_features
 from src.predict import OrbitPulsePredictor
+from dashboard.esa_view import render_esa_screen
 from src.audit import record_audit_entry, load_audit_trail, hash_snapshot_inputs
 from dashboard.theme import (
     CUSTOM_CSS, COLOR_BG, COLOR_PANEL, COLOR_ACCENT_CYAN,
@@ -41,6 +42,15 @@ from dashboard.charts import (
     create_precision_recall_chart,
     create_error_distribution_chart
 )
+from dashboard.orbital_view import create_orbital_scene
+@st.cache_data(show_spinner="Loading synthetic CDM dataset...")
+def load_synthetic_raw_data():
+    """Load and cache the original synthetic CDM dataset."""
+    return load_raw_cdm_data()
+@st.cache_data(show_spinner=False)
+def get_sorted_synthetic_data(raw_df):
+    """Sort synthetic CDM data chronologically and cache the result."""
+    return raw_df.sort_values("message_time").reset_index(drop=True)
 
 st.set_page_config(
     page_title="ORBIT PULSE | Conjunction Risk Intelligence",
@@ -61,6 +71,51 @@ if "selected_event_id" not in st.session_state:
     st.session_state.selected_event_id = None
 if "audit_keys" not in st.session_state:
     st.session_state.audit_keys = set()
+
+if "prediction_cache" not in st.session_state:
+    st.session_state.prediction_cache = {}
+# Top Navigation Sidebar
+st.sidebar.image("https://img.icons8.com/fluency/96/satellite.png", width=64)
+st.sidebar.title("ORBIT PULSE")
+st.sidebar.caption("Satellite Conjunction Risk Intelligence & Decision Support")
+st.sidebar.markdown("### Data Source")
+selected_data_source = st.sidebar.radio(
+    "Choose intelligence dataset:",
+    ["Synthetic Demonstration", "Historical ESA Dataset"],
+    index=0,
+    key="orbit_pulse_data_source"
+)
+# Shared Navigation — Available for Both Datasets
+screens = [
+    "Mission Overview",
+    "Live Risk Monitor",
+    "Event Explorer",
+    "Event Detail",
+    "Evidence & Explanation",
+    "Model Performance & Ablations",
+    "Audit & Data Quality",
+    "3D Orbital Intelligence"
+]
+
+active_screen = st.sidebar.radio("Console View:", screens, index=0)
+
+# Sidebar Safety Disclaimer
+st.sidebar.markdown("---")
+st.sidebar.markdown(
+    "<small><b>Historical Data Decision Support</b><br>"
+    "Advisory output only. Not for autonomous spacecraft manoeuvre decisions.<br>"
+    "Qualified operators retain final operational authority.</small>",
+    unsafe_allow_html=True
+)
+
+# Historical ESA Dataset Routing
+if selected_data_source == "Historical ESA Dataset":
+    st.sidebar.info("Historical ESA Data · Offline Inference")
+    render_esa_screen(active_screen)
+    st.stop()
+
+# Initialize the original synthetic predictor only in synthetic mode.
+startup_timer = time.perf_counter()
 if "predictor" not in st.session_state:
     try:
         st.session_state.predictor = OrbitPulsePredictor()
@@ -68,11 +123,6 @@ if "predictor" not in st.session_state:
     except Exception as e:
         st.session_state.predictor = None
         st.session_state.model_load_error = f"{type(e).__name__}: {e}"
-
-# Top Navigation Sidebar
-st.sidebar.image("https://img.icons8.com/fluency/96/satellite.png", width=64)
-st.sidebar.title("ORBIT PULSE")
-st.sidebar.caption("SW-5 Satellite Conjunction Risk Intelligence & Decision Support")
 if st.session_state.predictor is None:
     st.sidebar.error("MODEL OFFLINE — predictions are disabled")
     if st.sidebar.button("Retry model loading", use_container_width=True):
@@ -89,6 +139,11 @@ else:
     st.sidebar.success(f"MODEL READY · {st.session_state.predictor.model_version}")
 
 # Operational Mode Selector
+print(
+    f"[STARTUP TIMING] Synthetic model initialization: "
+    f"{time.perf_counter() - startup_timer:.3f}s",
+    flush=True
+)
 st.sidebar.markdown("### 📡 Operational Mode")
 mode_selection = st.sidebar.radio(
     "Data Source Mode:",
@@ -122,36 +177,41 @@ elif st.session_state.data_mode == "MANUAL / BATCH":
     else:
         st.session_state.manual_df = None
 
-# Navigation Screen Selector
-screens = [
-    "Mission Overview",
-    "Live Risk Monitor",
-    "Event Explorer",
-    "Event Detail",
-    "Evidence & Explanation",
-    "Model Performance & Ablations",
-    "Audit & Data Quality"
-]
-active_screen = st.sidebar.radio("Console View:", screens, index=0)
-
-# Sidebar Safety Disclaimer
-st.sidebar.markdown("---")
-st.sidebar.markdown(
-    "<small><b>Student Research Prototype</b><br>"
-    "Advisory output only. Not for autonomous spacecraft manoeuvre decisions.<br>"
-    "Qualified operators retain final operational authority.</small>",
-    unsafe_allow_html=True
-)
-
 # -------------------------------------------------------------
 # Data Loading & Processing Pipeline
 # -------------------------------------------------------------
+@st.cache_data(show_spinner="Processing synthetic CDM data...")
+def process_active_data(active_raw, fallback_df):
+    try:
+        valid_df, quarantine_df, audit = validate_cdm_records(active_raw)
+    except (ValueError, KeyError, TypeError) as exc:
+        valid_df = fallback_df.iloc[0:0].copy()
+        quarantine_df = active_raw.copy()
+        audit = {
+            "total_records_ingested": len(active_raw),
+            "valid_records_count": 0,
+            "quarantined_records_count": len(active_raw),
+            "duplicate_records_count": 0,
+            "missing_required_fields": {},
+            "timestamp_parse_errors": 0,
+            "tca_inconsistencies": 0,
+            "pc_range_violations": 0,
+            "quarantine_reasons": [
+                f"Input schema or type validation failed: {exc}"
+            ],
+            "schema_error": str(exc)
+        }
+
+    events = build_event_histories(valid_df)
+    snapshots = build_all_snapshots(events)
+
+    return valid_df, quarantine_df, audit, events, snapshots
 def load_and_validate_pipeline(mode: str, replay_idx: int, manual_data=None):
-    raw_df = load_raw_cdm_data()
+    raw_df = load_synthetic_raw_data()
 
     if mode == "REPLAY":
         # Sort chronologically by message_time and take first replay_idx
-        df_sorted = raw_df.sort_values("message_time").reset_index(drop=True)
+        df_sorted = get_sorted_synthetic_data(raw_df)
         active_raw = df_sorted.iloc[:max(0, min(replay_idx, len(df_sorted)))].copy()
         feed_time = active_raw["message_time"].iloc[-1] if not active_raw.empty else "NO RECORDS"
     elif mode == "LIVE FEED":
@@ -204,41 +264,73 @@ def load_and_validate_pipeline(mode: str, replay_idx: int, manual_data=None):
 
     if active_raw.empty:
         active_raw = raw_df.iloc[0:0].copy()
-    try:
-        valid_df, quarantine_df, audit = validate_cdm_records(active_raw)
-    except (ValueError, KeyError, TypeError) as exc:
-        # Keep the dashboard usable when a manual CSV has an unsupported schema.
-        valid_df = raw_df.iloc[0:0].copy()
-        quarantine_df = active_raw.copy()
-        audit = {
-            "total_records_ingested": len(active_raw),
-            "valid_records_count": 0,
-            "quarantined_records_count": len(active_raw),
-            "duplicate_records_count": 0,
-            "missing_required_fields": {},
-            "timestamp_parse_errors": 0,
-            "tca_inconsistencies": 0,
-            "pc_range_violations": 0,
-            "quarantine_reasons": [f"Input schema or type validation failed: {exc}"],
-            "schema_error": str(exc)
-        }
-    events = build_event_histories(valid_df)
-    snapshots = build_all_snapshots(events)
+
+    if mode == "MANUAL / BATCH":
+        # Keep manual-upload processing uncached to preserve provenance.
+        try:
+            valid_df, quarantine_df, audit = validate_cdm_records(active_raw)
+        except (ValueError, KeyError, TypeError) as exc:
+            valid_df = raw_df.iloc[0:0].copy()
+            quarantine_df = active_raw.copy()
+            audit = {
+                "total_records_ingested": len(active_raw),
+                "valid_records_count": 0,
+                "quarantined_records_count": len(active_raw),
+                "duplicate_records_count": 0,
+                "missing_required_fields": {},
+                "timestamp_parse_errors": 0,
+                "tca_inconsistencies": 0,
+                "pc_range_violations": 0,
+                "quarantine_reasons": [
+                    f"Input schema or type validation failed: {exc}"
+                ],
+                "schema_error": str(exc)
+            }
+
+        events = build_event_histories(valid_df)
+        snapshots = build_all_snapshots(events)
+
+    else:
+        valid_df, quarantine_df, audit, events, snapshots = (
+            process_active_data(active_raw, raw_df)
+        )
+
     return active_raw, valid_df, quarantine_df, audit, events, snapshots, feed_time
 
-# Compute summaries from current snapshots without caching global/session state.
 def get_all_event_predictions(current_snapshots, predictor):
     summaries = []
+
     for evt_id, snap in current_snapshots.items():
-        pred_out = predictor.predict_snapshot(snap) if predictor else {}
+        pred_out = {}
+
         if predictor:
-            audit_key = (
-                f"{evt_id}|{snap.cutoff_utc}|{hash_snapshot_inputs(snap)}|"
+            input_hash = hash_snapshot_inputs(snap)
+            cache_key = (
+                f"{evt_id}|{snap.cutoff_utc}|{input_hash}|"
                 f"{predictor.model_version}"
             )
+
+            # Cache expensive predictions only for eligible snapshots.
+            if snap.eligible and snap.eligible_message_count > 0:
+                cached_prediction = st.session_state.prediction_cache.get(cache_key)
+
+                if cached_prediction is not None:
+                    pred_out = dict(cached_prediction)
+                    pred_out["prediction_timestamp_utc"] = (
+                        pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
+                    )
+                else:
+                    pred_out = predictor.predict_snapshot(snap)
+                    st.session_state.prediction_cache[cache_key] = dict(pred_out)
+            else:
+                # Ineligible snapshots are inexpensive; recompute them.
+                pred_out = predictor.predict_snapshot(snap)
+
+            audit_key = cache_key
             if audit_key not in st.session_state.audit_keys:
                 record_audit_entry(pred_out, snap)
                 st.session_state.audit_keys.add(audit_key)
+
         summaries.append({
             "event_id": evt_id,
             "sat_1_id": snap.sat_1_id,
@@ -259,21 +351,39 @@ def get_all_event_predictions(current_snapshots, predictor):
             "stability": pred_out.get("forecast_stability"),
             "target_final_pc": snap.target_final_pc
         })
+
     summary_columns = [
         "event_id", "sat_1_id", "sat_2_id", "tca", "tca_utc", "cutoff_utc", "eligible",
         "eligible_message_count", "excluded_message_count", "predicted_pc",
         "predicted_log", "risk_band", "recommendation", "advisory_label",
         "freshness_hours", "completeness", "stability", "target_final_pc"
     ]
+
     return pd.DataFrame(summaries, columns=summary_columns)
+
+pipeline_timer = time.perf_counter()
 
 raw_active, valid_df, quarantine_df, val_audit, events, snapshots, feed_time = load_and_validate_pipeline(
     st.session_state.data_mode,
     st.session_state.replay_index,
     getattr(st.session_state, "manual_df", None)
 )
+
+print(
+    f"[STARTUP TIMING] Synthetic data pipeline: "
+    f"{time.perf_counter() - pipeline_timer:.3f}s",
+    flush=True
+)
+
+prediction_timer = time.perf_counter()
+
 df_event_summaries = get_all_event_predictions(snapshots, st.session_state.predictor)
 
+print(
+    f"[STARTUP TIMING] Event predictions and audit: "
+    f"{time.perf_counter() - prediction_timer:.3f}s",
+    flush=True
+)
 # Set default selected event if none
 if (
     st.session_state.selected_event_id is None
@@ -450,7 +560,7 @@ elif active_screen == "Live Risk Monitor":
         - **Status**: <span class="badge-live">SIMULATED / VALIDATED</span>
         """, unsafe_allow_html=True)
         if st.session_state.data_mode == "REPLAY":
-            st.info(f"Replay cursor at record {st.session_state.replay_index} of {len(load_raw_cdm_data())}. Use sidebar to step forward.")
+            st.info(f"Replay cursor at record {st.session_state.replay_index} of {len(load_synthetic_raw_data())}. Use sidebar to step forward.")
 
     if not df_event_summaries.empty:
         st.markdown("#### 📈 Dynamic Conjunction Risk Graph")
@@ -564,40 +674,6 @@ elif active_screen == "Event Explorer":
             st.session_state.selected_event_id = selected
             st.rerun()
 
-    st.dataframe(
-        filtered_df[["event_id", "sat_1_id", "sat_2_id", "tca_utc", "eligible", "eligible_message_count", "excluded_message_count", "risk_band", "predicted_pc", "freshness_hours", "stability", "advisory_label"]],
-        column_config={
-            "predicted_pc": st.column_config.NumberColumn("Predicted Final Pc", format="%.2e"),
-            "freshness_hours": st.column_config.NumberColumn("Freshness (h)", format="%.1f")
-        },
-        hide_index=True,
-        use_container_width=True
-    )
-
-    compare_ids = st.multiselect(
-        "Compare events (select up to 4)",
-        filtered_df["event_id"].tolist(),
-        key="event_compare_ids"
-    )
-    if len(compare_ids) > 4:
-        st.warning("Please select no more than four events for side-by-side comparison.")
-        compare_ids = compare_ids[:4]
-    if compare_ids:
-        compare_df = filtered_df[filtered_df["event_id"].isin(compare_ids)].copy()
-        st.markdown("#### Selected Event Comparison")
-        st.dataframe(
-            compare_df[["event_id", "tca_utc", "risk_band", "predicted_pc", "eligible_message_count", "freshness_hours", "completeness", "stability", "advisory_label"]],
-            hide_index=True,
-            use_container_width=True
-        )
-
-    # Quick selector
-    event_ids = filtered_df["event_id"].tolist()
-    if event_ids:
-        selected = st.selectbox("Inspect Conjunction Event in Detail:", event_ids, index=0)
-        if st.button("Open Selected Event in Detail View"):
-            st.session_state.selected_event_id = selected
-            st.rerun()
 
 # -------------------------------------------------------------
 # SCREEN 4: EVENT DETAIL
@@ -757,6 +833,9 @@ elif active_screen == "Evidence & Explanation":
             feature_df = pd.DataFrame(
                 [{"Feature": name, "Value": value} for name, value in feature_values.items()]
             )
+            feature_df["Value"] = feature_df["Value"].map(
+                lambda value: "UNKNOWN" if pd.isna(value) else str(value)
+            )
             st.dataframe(feature_df, hide_index=True, use_container_width=True)
         else:
             st.info("No model feature vector is available because this event is ineligible.")
@@ -911,11 +990,187 @@ elif active_screen == "Audit & Data Quality":
             with open(meta_path, "r", encoding="utf-8") as f:
                 st.json(json.load(f))
 
+# -------------------------------------------------------------
+# SCREEN 8: 3D ORBITAL INTELLIGENCE
+# -------------------------------------------------------------
+elif active_screen == "3D Orbital Intelligence":
+    st.subheader("3D Orbital Intelligence")
+    st.caption(
+        "Interactive Earth-centered visualization with illustrative "
+        "orbital trajectories and selected conjunction intelligence."
+    )
+
+    if df_event_summaries.empty:
+        st.warning("No conjunction events are currently available.")
+    else:
+        event_options = df_event_summaries["event_id"].astype(str).tolist()
+
+        default_event = st.session_state.selected_event_id
+        default_index = (
+            event_options.index(str(default_event))
+            if str(default_event) in event_options
+            else 0
+        )
+
+        selected_orbital_event = st.selectbox(
+            "Select conjunction event",
+            event_options,
+            index=default_index,
+            key="orbital_intelligence_event"
+        )
+
+        selected_rows = df_event_summaries[
+            df_event_summaries["event_id"].astype(str)
+            == selected_orbital_event
+        ]
+
+        if not selected_rows.empty:
+            event_row = selected_rows.iloc[0].to_dict()
+
+            # Retrieve latest validated CDM measurements for this event.
+            event_records = valid_df[
+                valid_df["event_id"].astype(str)
+                == selected_orbital_event
+            ].copy()
+
+            if not event_records.empty:
+                event_records = event_records.sort_values(
+                    "message_time"
+                )
+                latest_record = event_records.iloc[-1]
+
+                event_row["miss_distance"] = latest_record.get(
+                    "miss_distance"
+                )
+                event_row["relative_speed"] = latest_record.get(
+                    "relative_speed"
+                )
+
+            st.session_state.selected_event_id = selected_orbital_event
+
+            # Event intelligence metrics.
+            metric_1, metric_2, metric_3, metric_4 = st.columns(4)
+
+            with metric_1:
+                st.metric(
+                    "Risk Classification",
+                    str(event_row.get("risk_band", "UNKNOWN"))
+                )
+
+            with metric_2:
+                pc_value = event_row.get("predicted_pc")
+                st.metric(
+                    "Predicted Collision Probability",
+                    f"{pc_value:.3e}"
+                    if pd.notna(pc_value) else "Unavailable"
+                )
+
+            with metric_3:
+                miss_value = event_row.get("miss_distance")
+                st.metric(
+                    "Miss Distance",
+                    f"{miss_value:,.2f} m"
+                    if pd.notna(miss_value) else "Unavailable"
+                )
+
+            with metric_4:
+                speed_value = event_row.get("relative_speed")
+                st.metric(
+                    "Relative Speed",
+                    f"{speed_value:,.2f} m/s"
+                    if pd.notna(speed_value) else "Unavailable"
+                )
+
+            st.markdown("---")
+
+                       # Interactive 3D visualization controls.
+            st.markdown("### Visualization Controls")
+
+            control_1, control_2, control_3, control_4 = st.columns(4)
+
+            with control_1:
+                show_satellites = st.checkbox(
+                    "Satellite Objects",
+                    value=True,
+                    key="orbital_show_satellites"
+                )
+
+            with control_2:
+                show_debris = st.checkbox(
+                    "Debris Objects",
+                    value=True,
+                    key="orbital_show_debris"
+                )
+
+            with control_3:
+                show_orbits = st.checkbox(
+                    "Orbital Trajectories",
+                    value=True,
+                    key="orbital_show_orbits"
+                )
+
+            with control_4:
+                show_labels = st.checkbox(
+                    "Object Labels",
+                    value=True,
+                    key="orbital_show_labels"
+                )
+
+            orbital_figure = create_orbital_scene(
+                event_row,
+                show_satellites=show_satellites,
+                show_debris=show_debris,
+                show_orbits=show_orbits,
+                show_labels=show_labels,
+            )
+            st.plotly_chart(
+                orbital_figure,
+                use_container_width=True,
+                key="orbital_intelligence_3d_scene"
+            )
+
+            st.markdown("### Selected Event Intelligence")
+
+            detail_col_1, detail_col_2 = st.columns(2)
+
+            with detail_col_1:
+                st.markdown(
+                    f"**Event ID:** `{selected_orbital_event}`"
+                )
+                st.markdown(
+                    f"**Object 1:** `{event_row.get('sat_1_id', 'N/A')}`"
+                )
+                st.markdown(
+                    f"**Object 2:** `{event_row.get('sat_2_id', 'N/A')}`"
+                )
+
+            with detail_col_2:
+                st.markdown(
+                    f"**Time of Closest Approach (UTC):** "
+                    f"`{event_row.get('tca_utc', 'N/A')}`"
+                )
+                st.markdown(
+                    f"**Risk Band:** `{event_row.get('risk_band', 'N/A')}`"
+                )
+                st.markdown(
+                    f"**Recommendation:** "
+                    f"{event_row.get('recommendation') or 'Unavailable'}"
+                )
+
+            st.info(
+                "Scientific transparency: the Earth sphere, orbital paths, "
+                "object positions and connector are illustrative only. "
+                "The current synthetic CDM fixture does not contain actual "
+                "orbital elements or position vectors. Event measurements "
+                "and model outputs are displayed from the available dataset."
+            )
+
+
 # Bottom Operational Disclaimer (Every screen)
 st.markdown("""
 <div class="disclaimer-box">
     <b>OPERATIONAL & SCIENTIFIC SAFETY DISCLAIMER</b><br>
-    ORBIT PULSE is an academic and engineering decision-support prototype.
+    ORBIT PULSE is a satellite conjunction-risk intelligence and engineering decision-support system using historical and demonstration datasets.
     1. A final reported CDM Pc is a dataset-defined risk estimate, not proof that a physical collision occurred.<br>
     2. Model sensitivity to eligible historical inputs reflects algorithmic stability, not physical orbit covariance or real-world uncertainty bounds.<br>
     3. All recommendations are advisory. Never issue autonomous manoeuvre burn commands without qualified human operator review.
